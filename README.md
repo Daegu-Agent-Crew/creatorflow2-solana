@@ -1,4 +1,4 @@
-# CreatorFlow Solana
+# CreatorFlow2 Solana
 
 CreatorFlow는 Solana AI Agentic Hackathon을 위한 YouTube 크리에이터 캠페인 데모입니다. Gemini를 두뇌로 쓰는 OpenClaw 브랜드 AI가 크리에이터별 금액을 제안하고 제한된 지갑 권한으로 결제에 서명하며, 사람 크리에이터와 시스템이 수락·제출·검증·지급을 완성합니다.
 
@@ -68,10 +68,10 @@ npm run build
 프런트엔드가 Worker를 호출하려면 `.env.local`에 API 주소를 지정합니다.
 
 ```bash
-VITE_API_BASE_URL=https://creatorflow-api.sfex11.workers.dev
+VITE_API_BASE_URL=https://creatorflow2-api.sfex11.workers.dev
 ```
 
-Vite는 상대 경로로 빌드되므로 결과물을 `ai-solana-agent/creatorflow/`에 옮겨도 자산 경로가 깨지지 않습니다.
+Vite는 상대 경로로 빌드되므로 결과물을 `ai-solana-agent/creatorflow2/`에 옮겨도 자산 경로가 깨지지 않습니다.
 
 ## Worker와 D1
 
@@ -133,7 +133,7 @@ YouTube URL만으로는 에이전트가 만든 영상인지 확인할 수 없습
 
 영상 제출 서명은 사용자에게 `영상 ID`, `짧은 확인번호`, `결제 권한 없음`만 보여 줍니다. Agent ID, 캠페인 ID, 제출 시간은 일회용 서명 문구 레코드에 서버가 자동으로 연결합니다.
 
-현재 배포된 등록 API: <https://creatorflow-api.sfex11.workers.dev/api/health>
+현재 배포된 등록 API: <https://creatorflow2-api.sfex11.workers.dev/api/health>
 
 ## 안전 원칙
 

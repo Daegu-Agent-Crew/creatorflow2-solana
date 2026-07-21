@@ -5,6 +5,8 @@ export function OfferComposer({ campaignId, onClose, onCreated, onManage }: { ca
   const [creatorName, setCreatorName] = useState('')
   const [youtubeChannel, setYoutubeChannel] = useState('')
   const [fitScore, setFitScore] = useState('80')
+  const [minimumViews, setMinimumViews] = useState('1')
+  const [deadlineAt, setDeadlineAt] = useState(() => new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString().slice(0, 10))
   const [inviteUrl, setInviteUrl] = useState('')
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState(false)
@@ -16,7 +18,7 @@ export function OfferComposer({ campaignId, onClose, onCreated, onManage }: { ca
     if (!campaignId) { setMessage('제안을 연결할 캠페인이 없습니다.'); return }
     setPending(true); setMessage('')
     try {
-      const result = await createCreatorOfferV2(session, { campaignId, creatorName, youtubeChannel, fitScore: Number(fitScore) })
+      const result = await createCreatorOfferV2(session, { campaignId, creatorName, youtubeChannel, fitScore: Number(fitScore), minimumViews: Number(minimumViews), deadlineAt: new Date(`${deadlineAt}T23:59:59+09:00`).toISOString() })
       const url = new URL(window.location.href)
       url.search = `?invite=${result.inviteToken}`
       url.hash = ''
@@ -47,6 +49,10 @@ export function OfferComposer({ campaignId, onClose, onCreated, onManage }: { ca
             <label className="field"><span>크리에이터 이름</span><input value={creatorName} onChange={(event) => setCreatorName(event.target.value)} placeholder="예: 대구루" required /></label>
             <label className="field"><span>YouTube 채널명</span><input value={youtubeChannel} onChange={(event) => setYoutubeChannel(event.target.value)} placeholder="영상에 표시되는 채널명" required /></label>
             <label className="field"><span>AI 적합도 (0~100)</span><input type="number" min="0" max="100" step="1" value={fitScore} onChange={(event) => setFitScore(event.target.value)} required /></label>
+            <div className="composer-criteria">
+              <label className="field"><span>최소 조회수</span><input type="number" min="1" max="10000000" step="1" value={minimumViews} onChange={(event) => setMinimumViews(event.target.value)} required /></label>
+              <label className="field"><span>제출 마감일</span><input type="date" value={deadlineAt} onChange={(event) => setDeadlineAt(event.target.value)} required /></label>
+            </div>
             <div className="payout-preview"><span>시스템 제안 금액</span><strong>{Number(fitScore) >= 90 ? '0.05' : Number(fitScore) >= 80 ? '0.03' : Number(fitScore) >= 60 ? '0.02' : '0.01'} USDC</strong></div>
             <button className="primary-button full-button" disabled={pending}>{pending ? '제안 생성 중…' : '제안 링크 만들기'}</button>
           </form>

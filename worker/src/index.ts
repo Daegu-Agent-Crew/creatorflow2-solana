@@ -3,11 +3,13 @@ import { parseOfferKind, validateOfferTerms } from './negotiation'
 import { buildVideoSubmissionMessage, canonicalYoutubeUrl, getYoutubeVideoId } from './youtube'
 import { fetchDevnetTransaction, SOLANA_DEVNET_USDC_MINT, verifyDevnetUsdcDelegation, verifyDevnetUsdcPayment, verifyDevnetUsdcRevocation, VIDEO_PAYMENT_AMOUNT_BASE_UNITS, VIDEO_PAYMENT_AMOUNT_USDC } from './solana'
 import { isPayoutWithinLimits, recommendCreatorPayout } from './payout-policy'
+import { fetchYoutubeMetrics } from './youtube-metrics'
 
 interface Env {
   DB: D1Database
   ALLOWED_ORIGIN?: string
   SOLANA_RPC_URL?: string
+  YOUTUBE_API_KEY?: string
 }
 
 type JsonRecord = Record<string, unknown>
@@ -20,7 +22,8 @@ type CreatorOfferV2Row = {
   id: string; campaign_id: string; campaign_title?: string; brand_agent_id: string; creator_name: string; youtube_channel: string; creator_wallet: string | null;
   fit_score: number; amount_base_units: string; amount_usdc: string; ai_rationale: string; status: 'proposed' | 'accepted' | 'submitted' | 'verified' | 'paid' | 'rejected' | 'expired';
   video_id: string | null; youtube_url: string | null; video_title: string | null; verified_channel_title: string | null; thumbnail_url: string | null;
-  creator_signature: string | null; expires_at: string; accepted_at: string | null; submitted_at: string | null; verified_at: string | null; paid_at: string | null; created_at: string; updated_at: string
+  creator_signature: string | null; expires_at: string; accepted_at: string | null; submitted_at: string | null; verified_at: string | null; paid_at: string | null; created_at: string; updated_at: string;
+  minimum_views: number; submitted_view_count: number | null; latest_view_count: number | null; performance_source: string | null; performance_checked_at: string | null
 }
 type CreatorPaymentV2Row = { id: string; offer_id: string; campaign_id: string; brand_agent_id: string; sender_wallet: string; authority_wallet: string; recipient_wallet: string; mint: string; amount_base_units: string; amount_usdc: string; memo: string; status: 'prepared' | 'confirmed'; transaction_signature: string | null; created_at: string; confirmed_at: string | null }
 type PipelineRow = {
@@ -345,6 +348,9 @@ function creatorOfferV2Json(row: CreatorOfferV2Row) {
     amountUsdc: row.amount_usdc,
     aiRationale: row.ai_rationale,
     status: row.status,
+    minimumViews: row.minimum_views,
+    submittedViewCount: row.submitted_view_count,
+    latestViewCount: row.latest_view_count,
     video: row.video_id ? { videoId: row.video_id, youtubeUrl: row.youtube_url, title: row.video_title, channelTitle: row.verified_channel_title, thumbnailUrl: row.thumbnail_url } : null,
     expiresAt: row.expires_at,
     acceptedAt: row.accepted_at,
@@ -372,24 +378,28 @@ async function createCreatorOfferV2(request: Request, env: Env) {
   const creatorWallet = typeof body?.creatorWallet === 'string' && body.creatorWallet.trim() ? body.creatorWallet.trim() : null
   const fitScore = Number.isInteger(body?.fitScore) ? Number(body?.fitScore) : -1
   const aiRationale = typeof body?.aiRationale === 'string' ? body.aiRationale.trim().slice(0, 240) : ''
+  const minimumViews = Number.isInteger(body?.minimumViews) ? Number(body?.minimumViews) : 1
+  const requestedDeadline = typeof body?.deadlineAt === 'string' ? new Date(body.deadlineAt) : null
   if (!/^[^<>]{2,60}$/u.test(creatorName) || !/^[^<>]{2,120}$/u.test(youtubeChannel) || (creatorWallet && !decodePublicKey(creatorWallet))) return error(request, env, 'INVALID_CREATOR', '크리에이터 이름, 채널 또는 지갑이 올바르지 않습니다.', 400)
   const payout = recommendCreatorPayout(fitScore)
   if (!payout) return error(request, env, 'INVALID_FIT_SCORE', 'AI 적합도는 0~100 정수여야 합니다.', 400)
+  if (minimumViews < 1 || minimumViews > 10_000_000) return error(request, env, 'INVALID_MINIMUM_VIEWS', '최소 조회수는 1~10,000,000 사이 정수여야 합니다.', 400)
+  if (requestedDeadline && (!Number.isFinite(requestedDeadline.getTime()) || requestedDeadline.getTime() < Date.now() + 60 * 60_000 || requestedDeadline.getTime() > Date.now() + 90 * 24 * 60 * 60_000)) return error(request, env, 'INVALID_DEADLINE', '제출 마감일은 1시간 후부터 90일 이내여야 합니다.', 400)
   const campaign = await env.DB.prepare('SELECT id, title, brand_agent_id FROM campaigns WHERE id = ?').bind(campaignId).first<{ id: string; title: string; brand_agent_id: string }>()
   if (!campaign) return error(request, env, 'CAMPAIGN_NOT_FOUND', '캠페인을 찾을 수 없습니다.', 404)
   if (campaign.brand_agent_id !== agent.id) return error(request, env, 'ROLE_FORBIDDEN', '이 캠페인의 브랜드 AI가 아닙니다.', 403)
   const offerId = `cfo_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`
   const inviteToken = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll('-', '')
   const createdAt = new Date().toISOString()
-  const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60_000).toISOString()
+  const expiresAt = requestedDeadline ? requestedDeadline.toISOString() : new Date(Date.now() + 14 * 24 * 60 * 60_000).toISOString()
   const rationale = aiRationale || `YouTube 채널 적합도 ${fitScore}점 · 시스템 지급 구간 ${payout.tier}`
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO creatorflow2_offers (id, campaign_id, brand_agent_id, creator_name, youtube_channel, creator_wallet, fit_score, amount_base_units, amount_usdc, ai_rationale, access_token_hash, status, expires_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)`)
-      .bind(offerId, campaign.id, agent.id, creatorName, youtubeChannel, creatorWallet, payout.fitScore, payout.amountBaseUnits, payout.amountUsdc, rationale, await sha256(inviteToken), expiresAt, createdAt, createdAt),
+    env.DB.prepare(`INSERT INTO creatorflow2_offers (id, campaign_id, brand_agent_id, creator_name, youtube_channel, creator_wallet, fit_score, amount_base_units, amount_usdc, ai_rationale, access_token_hash, status, minimum_views, expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)`)
+      .bind(offerId, campaign.id, agent.id, creatorName, youtubeChannel, creatorWallet, payout.fitScore, payout.amountBaseUnits, payout.amountUsdc, rationale, await sha256(inviteToken), minimumViews, expiresAt, createdAt, createdAt),
     audit(env, { agentId: agent.id, campaignId: campaign.id, eventType: 'creatorflow2.offer_proposed', payload: { offerId, creatorName, youtubeChannel, fitScore, amountUsdc: payout.amountUsdc, rationale }, createdAt }),
   ])
-  return json(request, env, { offer: creatorOfferV2Json({ id: offerId, campaign_id: campaign.id, campaign_title: campaign.title, brand_agent_id: agent.id, creator_name: creatorName, youtube_channel: youtubeChannel, creator_wallet: creatorWallet, fit_score: payout.fitScore, amount_base_units: payout.amountBaseUnits, amount_usdc: payout.amountUsdc, ai_rationale: rationale, status: 'proposed', video_id: null, youtube_url: null, video_title: null, verified_channel_title: null, thumbnail_url: null, creator_signature: null, expires_at: expiresAt, accepted_at: null, submitted_at: null, verified_at: null, paid_at: null, created_at: createdAt, updated_at: createdAt }), inviteToken }, 201)
+  return json(request, env, { offer: creatorOfferV2Json({ id: offerId, campaign_id: campaign.id, campaign_title: campaign.title, brand_agent_id: agent.id, creator_name: creatorName, youtube_channel: youtubeChannel, creator_wallet: creatorWallet, fit_score: payout.fitScore, amount_base_units: payout.amountBaseUnits, amount_usdc: payout.amountUsdc, ai_rationale: rationale, status: 'proposed', video_id: null, youtube_url: null, video_title: null, verified_channel_title: null, thumbnail_url: null, creator_signature: null, minimum_views: minimumViews, submitted_view_count: null, latest_view_count: null, performance_source: null, performance_checked_at: null, expires_at: expiresAt, accepted_at: null, submitted_at: null, verified_at: null, paid_at: null, created_at: createdAt, updated_at: createdAt }), inviteToken }, 201)
 }
 
 async function getCreatorInviteV2(request: Request, env: Env, token: string) {
@@ -409,27 +419,31 @@ async function createCreatorInviteChallengeV2(request: Request, env: Env, token:
   const action = body?.action === 'accept' || body?.action === 'submit' ? body.action : null
   const wallet = typeof body?.wallet === 'string' ? body.wallet.trim() : ''
   if (!action || !decodePublicKey(wallet)) return error(request, env, 'INVALID_ACTION', '행동 또는 크리에이터 지갑이 올바르지 않습니다.', 400)
+  if (offer.expires_at <= new Date().toISOString()) return error(request, env, 'SUBMISSION_DEADLINE_PASSED', '제출 마감일이 지났습니다.', 409)
   if (offer.creator_wallet && offer.creator_wallet !== wallet) return error(request, env, 'WALLET_MISMATCH', '제안에 지정된 크리에이터 지갑과 다릅니다.', 403)
   if (action === 'accept' && offer.status !== 'proposed') return error(request, env, 'STATE_CONFLICT', '현재 수락할 수 없는 제안입니다.', 409)
   if (action === 'submit' && offer.status !== 'accepted') return error(request, env, 'STATE_CONFLICT', '제안을 먼저 수락해야 합니다.', 409)
 
   let verified: Awaited<ReturnType<typeof verifyPublicYoutubeVideo>> = null
   let videoId: string | null = null
+  let metrics: Awaited<ReturnType<typeof fetchYoutubeMetrics>> = null
   if (action === 'submit') {
     videoId = getYoutubeVideoId(body?.youtubeUrl)
     if (!videoId) return error(request, env, 'INVALID_YOUTUBE_URL', '올바른 YouTube 영상 주소를 입력해 주세요.', 400)
     verified = await verifyPublicYoutubeVideo(videoId)
     if (!verified) return error(request, env, 'YOUTUBE_NOT_PUBLIC', 'YouTube에서 공개 영상을 확인할 수 없습니다.', 422)
     if (verified.channelTitle.trim().toLocaleLowerCase() !== offer.youtube_channel.trim().toLocaleLowerCase()) return error(request, env, 'YOUTUBE_CHANNEL_MISMATCH', `제안 채널(${offer.youtube_channel})과 영상 채널(${verified.channelTitle})이 다릅니다.`, 422)
+    metrics = await fetchYoutubeMetrics(videoId, env.YOUTUBE_API_KEY)
+    if (!metrics) return error(request, env, 'PERFORMANCE_UNAVAILABLE', '영상 조회수를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.', 422)
   }
   const challengeId = crypto.randomUUID()
   const confirmationCode = challengeId.replaceAll('-', '').slice(0, 8).toUpperCase()
   const createdAt = new Date().toISOString()
   const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
   const message = buildCreatorOfferActionMessage({ action, offerId: offer.id, campaignId: offer.campaign_id, wallet, amountUsdc: offer.amount_usdc, videoId: videoId ?? undefined, confirmationCode })
-  await env.DB.prepare(`INSERT INTO creatorflow2_challenges (id, offer_id, action, wallet, message, video_id, youtube_url, video_title, verified_channel_title, thumbnail_url, expires_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(challengeId, offer.id, action, wallet, message, videoId, verified?.youtubeUrl ?? null, verified?.title ?? null, verified?.channelTitle ?? null, verified?.thumbnailUrl ?? null, expiresAt, createdAt).run()
+  await env.DB.prepare(`INSERT INTO creatorflow2_challenges (id, offer_id, action, wallet, message, video_id, youtube_url, video_title, verified_channel_title, thumbnail_url, view_count, performance_source, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(challengeId, offer.id, action, wallet, message, videoId, verified?.youtubeUrl ?? null, verified?.title ?? null, verified?.channelTitle ?? null, verified?.thumbnailUrl ?? null, metrics?.viewCount ?? null, metrics?.source ?? null, expiresAt, createdAt).run()
   return json(request, env, { challengeId, action, message, expiresAt, video: verified && videoId ? { videoId, ...verified } : null }, 201)
 }
 
@@ -440,12 +454,13 @@ async function completeCreatorInviteActionV2(request: Request, env: Env, token: 
   const challengeId = typeof body?.challengeId === 'string' ? body.challengeId : ''
   const signature = typeof body?.signature === 'string' ? body.signature.trim() : ''
   const challenge = await env.DB.prepare('SELECT * FROM creatorflow2_challenges WHERE id = ? AND offer_id = ?').bind(challengeId, offer.id).first<{
-    id: string; offer_id: string; action: 'accept' | 'submit'; wallet: string; message: string; video_id: string | null; youtube_url: string | null; video_title: string | null; verified_channel_title: string | null; thumbnail_url: string | null; expires_at: string; used_at: string | null
+    id: string; offer_id: string; action: 'accept' | 'submit'; wallet: string; message: string; video_id: string | null; youtube_url: string | null; video_title: string | null; verified_channel_title: string | null; thumbnail_url: string | null; view_count: number | null; performance_source: string | null; expires_at: string; used_at: string | null
   }>()
   if (!challenge || !signature) return error(request, env, 'CHALLENGE_NOT_FOUND', '서명 요청을 찾을 수 없습니다.', 404)
   if (challenge.used_at || challenge.expires_at <= new Date().toISOString()) return error(request, env, 'CHALLENGE_EXPIRED', '서명 요청이 만료됐거나 이미 사용됐습니다.', 409)
   if (!verifyWalletSignature({ message: challenge.message, signature, wallet: challenge.wallet })) return error(request, env, 'INVALID_SIGNATURE', '크리에이터 지갑 서명을 확인할 수 없습니다.', 401)
   const completedAt = new Date().toISOString()
+  if (offer.expires_at <= completedAt) return error(request, env, 'SUBMISSION_DEADLINE_PASSED', '제출 마감일이 지났습니다.', 409)
   if (challenge.action === 'accept') {
     if (offer.status !== 'proposed') return error(request, env, 'STATE_CONFLICT', '이미 처리된 제안입니다.', 409)
     await env.DB.batch([
@@ -462,12 +477,12 @@ async function completeCreatorInviteActionV2(request: Request, env: Env, token: 
   ])
   if (legacyDuplicate || v2Duplicate) return error(request, env, 'VIDEO_ALREADY_USED', '이 YouTube 영상은 이미 다른 제안에 제출됐습니다.', 409)
   await env.DB.batch([
-    env.DB.prepare(`UPDATE creatorflow2_offers SET status = 'verified', video_id = ?, youtube_url = ?, video_title = ?, verified_channel_title = ?, thumbnail_url = ?, creator_signature = ?, submitted_at = ?, verified_at = ?, updated_at = ? WHERE id = ? AND status = 'accepted'`)
-      .bind(challenge.video_id, challenge.youtube_url, challenge.video_title, challenge.verified_channel_title, challenge.thumbnail_url, signature, completedAt, completedAt, completedAt, offer.id),
+    env.DB.prepare(`UPDATE creatorflow2_offers SET status = 'submitted', video_id = ?, youtube_url = ?, video_title = ?, verified_channel_title = ?, thumbnail_url = ?, creator_signature = ?, submitted_view_count = ?, latest_view_count = ?, performance_source = ?, performance_checked_at = ?, submitted_at = ?, updated_at = ? WHERE id = ? AND status = 'accepted'`)
+      .bind(challenge.video_id, challenge.youtube_url, challenge.video_title, challenge.verified_channel_title, challenge.thumbnail_url, signature, challenge.view_count, challenge.view_count, challenge.performance_source, completedAt, completedAt, completedAt, offer.id),
     env.DB.prepare('UPDATE creatorflow2_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(completedAt, challenge.id),
-    audit(env, { campaignId: offer.campaign_id, eventType: 'creatorflow2.video_verified', payload: { offerId: offer.id, videoId: challenge.video_id, channelTitle: challenge.verified_channel_title, creatorWallet: challenge.wallet }, createdAt: completedAt }),
+    audit(env, { campaignId: offer.campaign_id, eventType: 'creatorflow2.video_submitted', payload: { offerId: offer.id, videoId: challenge.video_id, channelTitle: challenge.verified_channel_title, creatorWallet: challenge.wallet, viewCount: challenge.view_count }, createdAt: completedAt }),
   ])
-  return json(request, env, { offer: creatorOfferV2Json({ ...offer, status: 'verified', video_id: challenge.video_id, youtube_url: challenge.youtube_url, video_title: challenge.video_title, verified_channel_title: challenge.verified_channel_title, thumbnail_url: challenge.thumbnail_url, creator_signature: signature, submitted_at: completedAt, verified_at: completedAt, updated_at: completedAt }) })
+  return json(request, env, { offer: creatorOfferV2Json({ ...offer, status: 'submitted', video_id: challenge.video_id, youtube_url: challenge.youtube_url, video_title: challenge.video_title, verified_channel_title: challenge.verified_channel_title, thumbnail_url: challenge.thumbnail_url, creator_signature: signature, submitted_view_count: challenge.view_count, latest_view_count: challenge.view_count, performance_source: challenge.performance_source, performance_checked_at: completedAt, submitted_at: completedAt, updated_at: completedAt }) })
 }
 
 async function listVideoSubmissions(request: Request, env: Env) {
@@ -796,7 +811,24 @@ async function prepareCreatorPaymentV2(request: Request, env: Env, offerId: stri
   const offer = await env.DB.prepare(`SELECT o.*, c.title AS campaign_title FROM creatorflow2_offers o JOIN campaigns c ON c.id = o.campaign_id WHERE o.id = ?`).bind(offerId).first<CreatorOfferV2Row>()
   if (!offer) return error(request, env, 'OFFER_NOT_FOUND', '크리에이터 제안을 찾을 수 없습니다.', 404)
   if (offer.brand_agent_id !== agent.id) return error(request, env, 'ROLE_FORBIDDEN', '이 제안의 브랜드 AI가 아닙니다.', 403)
-  if (offer.status !== 'verified' || !offer.creator_wallet || !offer.creator_signature) return error(request, env, 'PAYMENT_NOT_READY', '크리에이터의 수락·영상 제출·검증이 모두 필요합니다.', 409)
+  if (!['submitted', 'verified'].includes(offer.status) || !offer.creator_wallet || !offer.creator_signature || !offer.video_id) return error(request, env, 'PAYMENT_NOT_READY', '크리에이터의 수락과 영상 제출이 필요합니다.', 409)
+  if (offer.status === 'submitted') {
+    const [publicVideo, metrics] = await Promise.all([verifyPublicYoutubeVideo(offer.video_id), fetchYoutubeMetrics(offer.video_id, env.YOUTUBE_API_KEY)])
+    if (!publicVideo) return error(request, env, 'YOUTUBE_NOT_PUBLIC', '영상이 더 이상 공개 상태가 아닙니다.', 422)
+    if (publicVideo.channelTitle.trim().toLocaleLowerCase() !== offer.youtube_channel.trim().toLocaleLowerCase()) return error(request, env, 'YOUTUBE_CHANNEL_MISMATCH', '제안 채널과 현재 영상 채널이 다릅니다.', 422)
+    if (!metrics) return error(request, env, 'PERFORMANCE_UNAVAILABLE', '영상 조회수를 확인할 수 없어 지급을 중단했습니다.', 422)
+    const checkedAt = new Date().toISOString()
+    await env.DB.prepare('UPDATE creatorflow2_offers SET latest_view_count = ?, performance_source = ?, performance_checked_at = ?, updated_at = ? WHERE id = ?')
+      .bind(metrics.viewCount, metrics.source, checkedAt, checkedAt, offer.id).run()
+    if (metrics.viewCount < offer.minimum_views) return error(request, env, 'PERFORMANCE_NOT_MET', `현재 ${metrics.viewCount.toLocaleString()}회로 최소 조회수 ${offer.minimum_views.toLocaleString()}회에 도달하지 않았습니다.`, 409)
+    await env.DB.batch([
+      env.DB.prepare("UPDATE creatorflow2_offers SET status = 'verified', verified_at = ?, updated_at = ? WHERE id = ? AND status = 'submitted'").bind(checkedAt, checkedAt, offer.id),
+      audit(env, { agentId: agent.id, campaignId: offer.campaign_id, eventType: 'creatorflow2.video_verified', payload: { offerId: offer.id, videoId: offer.video_id, viewCount: metrics.viewCount, minimumViews: offer.minimum_views, source: metrics.source }, createdAt: checkedAt }),
+    ])
+    offer.status = 'verified'
+    offer.latest_view_count = metrics.viewCount
+    offer.verified_at = checkedAt
+  }
   const existing = await env.DB.prepare('SELECT * FROM creatorflow2_payments WHERE offer_id = ?').bind(offer.id).first<CreatorPaymentV2Row>()
   if (existing) return json(request, env, { payment: creatorPaymentV2Json(existing) })
   const delegation = await env.DB.prepare("SELECT * FROM brand_wallet_delegations WHERE brand_agent_id = ? AND campaign_id = ? AND status = 'active'").bind(agent.id, offer.campaign_id).first<DelegationRow>()
@@ -979,7 +1011,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(request, env) })
     const url = new URL(request.url)
-    if (request.method === 'GET' && url.pathname === '/api/health') return json(request, env, { ok: true, service: 'creatorflow-api' })
+    if (request.method === 'GET' && url.pathname === '/api/health') return json(request, env, { ok: true, service: 'creatorflow2-api' })
     if (request.method === 'POST' && url.pathname === '/api/auth/challenge') return createChallenge(request, env)
     if (request.method === 'POST' && url.pathname === '/api/auth/login-challenge') return createLoginChallenge(request, env)
     if (request.method === 'POST' && url.pathname === '/api/agents/register') return registerAgent(request, env)

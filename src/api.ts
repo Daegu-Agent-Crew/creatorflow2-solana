@@ -147,6 +147,9 @@ export type CreatorOfferV2 = {
   amountUsdc: string
   aiRationale: string
   status: 'proposed' | 'accepted' | 'submitted' | 'verified' | 'paid' | 'rejected' | 'expired'
+  minimumViews: number
+  submittedViewCount: number | null
+  latestViewCount: number | null
   video: null | { videoId: string; youtubeUrl: string; title: string; channelTitle: string; thumbnailUrl: string | null }
   expiresAt: string
   acceptedAt: string | null
@@ -311,7 +314,7 @@ export function getCreatorFlow2Pipeline() {
   return request<CreatorFlow2Pipeline>('/api/creatorflow2/pipeline')
 }
 
-export function createCreatorOfferV2(session: AgentSession, input: { campaignId: string; creatorName: string; youtubeChannel: string; creatorWallet?: string; fitScore: number; aiRationale?: string }) {
+export function createCreatorOfferV2(session: AgentSession, input: { campaignId: string; creatorName: string; youtubeChannel: string; creatorWallet?: string; fitScore: number; minimumViews?: number; deadlineAt?: string; aiRationale?: string }) {
   return request<{ offer: CreatorOfferV2; inviteToken: string }>('/api/creatorflow2/offers', {
     method: 'POST', headers: authenticatedHeaders(session), body: JSON.stringify(input),
   })

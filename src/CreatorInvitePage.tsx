@@ -25,7 +25,7 @@ export function CreatorInvitePage({ token }: { token: string }) {
       const signature = await signPhantomMessage(provider, challenge.message)
       const completed = await completeCreatorInviteActionV2(token, challenge.challengeId, signature)
       setOffer(completed.offer)
-      setMessage(action === 'accept' ? '제안을 수락했습니다. 이제 YouTube 영상을 제출해 주세요.' : '영상과 채널 확인이 완료되었습니다.')
+      setMessage(action === 'accept' ? '제안을 수락했습니다. 이제 YouTube 영상을 제출해 주세요.' : '영상 제출이 완료되었습니다. 시스템이 성과를 확인합니다.')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '지갑 확인을 완료하지 못했습니다.')
     } finally {
@@ -51,6 +51,7 @@ export function CreatorInvitePage({ token }: { token: string }) {
               <div><span>캠페인</span><strong>{offer.campaignTitle}</strong></div>
               <div><span>YouTube 채널</span><strong>{offer.youtubeChannel}</strong></div>
               <div className="invite-amount"><span>지급 금액</span><strong>{offer.amountUsdc} USDC</strong></div>
+              <div><span>검증 기준</span><strong>{offer.minimumViews.toLocaleString()}회 · {new Date(offer.expiresAt).toLocaleDateString('ko-KR')}까지</strong></div>
             </div>
             <p className="invite-reason">{offer.aiRationale}</p>
 
@@ -63,6 +64,7 @@ export function CreatorInvitePage({ token }: { token: string }) {
                 <button className="primary-button invite-action" disabled={pending}>{pending ? '영상 확인 중…' : '영상 제출'}</button>
               </form>
             ) : null}
+            {offer.status === 'submitted' ? <div className="invite-success"><strong>영상 제출 완료</strong><span>현재 {offer.latestViewCount?.toLocaleString() ?? '-'}회 · 최소 {offer.minimumViews.toLocaleString()}회 도달 여부를 확인합니다.</span>{offer.video ? <a href={offer.video.youtubeUrl} target="_blank" rel="noreferrer">제출 영상 보기</a> : null}</div> : null}
             {offer.status === 'verified' ? <div className="invite-success"><strong>✓ 영상 검증 완료</strong><span>브랜드 AI의 지급 서명을 기다리고 있습니다.</span>{offer.video ? <a href={offer.video.youtubeUrl} target="_blank" rel="noreferrer">제출 영상 보기</a> : null}</div> : null}
             {offer.status === 'paid' ? <div className="invite-success"><strong>✓ 지급 완료</strong><span>{offer.amountUsdc} Devnet USDC 지급이 기록되었습니다.</span></div> : null}
             {offer.status === 'expired' || offer.status === 'rejected' ? <div className="invite-closed">종료된 제안입니다.</div> : null}

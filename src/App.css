@@ -27,6 +27,8 @@ button { cursor: pointer; }
 .invite-reason { margin: 18px 0 22px; padding: 13px; border-radius: 8px; background: var(--soft); color: var(--muted); font-size: 11px; line-height: 1.6; }
 .invite-action { width: 100%; min-height: 52px; }
 .invite-submit .field { margin: 0 0 12px; }
+.composer-criteria { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 520px) { .composer-criteria { grid-template-columns: 1fr; gap: 0; } }
 .invite-success { display: grid; gap: 7px; padding: 17px; border-radius: 9px; background: #e5f0d3; color: var(--accent-dark); }
 .invite-success span, .invite-success a { font-size: 11px; }
 .invite-success a { color: inherit; font-weight: 800; }

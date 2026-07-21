@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "creatorflow-api",
+  "name": "creatorflow2-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-20",
   "vars": {
@@ -9,8 +9,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "creatorflow",
-      "database_id": "e0f0b488-9240-4263-9aa7-0b38bfd4432f"
+      "database_name": "creatorflow2",
+      "database_id": "8649e7f1-8757-450a-8ca9-93ea39fa6b15"
     }
   ]
 }
