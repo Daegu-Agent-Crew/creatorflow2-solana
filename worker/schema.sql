@@ -147,6 +147,9 @@ CREATE TABLE IF NOT EXISTS video_submissions (
   latest_view_count INTEGER,
   performance_source TEXT,
   performance_checked_at TEXT,
+  ai_decision TEXT,
+  ai_reason TEXT,
+  ai_decided_at TEXT,
   FOREIGN KEY (campaign_id) REFERENCES campaigns(id),
   FOREIGN KEY (creator_agent_id) REFERENCES agents(id),
   FOREIGN KEY (submission_challenge_id) REFERENCES video_submission_challenges(id)
@@ -274,6 +277,16 @@ CREATE TABLE IF NOT EXISTS creatorflow2_challenges (
 );
 
 CREATE INDEX IF NOT EXISTS idx_creatorflow2_challenges_offer ON creatorflow2_challenges(offer_id, created_at);
+
+CREATE TABLE IF NOT EXISTS creatorflow2_admin_challenges (
+  id TEXT PRIMARY KEY,
+  wallet TEXT NOT NULL,
+  message TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS creatorflow2_payments (
   id TEXT PRIMARY KEY,

@@ -1,24 +1,28 @@
 import { useState, type FormEvent } from 'react'
-import { createCreatorOfferV2, getAgentSession } from './api'
+import { completeGeminiOffer, requestGeminiOfferChallenge } from './api'
+import { connectPhantom, signPhantomMessage } from './phantom'
 
-export function OfferComposer({ campaignId, onClose, onCreated, onManage }: { campaignId: string | null; onClose: () => void; onCreated: () => void; onManage: () => void }) {
+const ownerWallet = 'FWmGGKtczrdtWQJNdimApAfzBxEKdoDFwCFQtP9DEB5i'
+
+export function OfferComposer({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const [creatorName, setCreatorName] = useState('')
   const [youtubeChannel, setYoutubeChannel] = useState('')
-  const [fitScore, setFitScore] = useState('80')
   const [minimumViews, setMinimumViews] = useState('1')
   const [deadlineAt, setDeadlineAt] = useState(() => new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString().slice(0, 10))
   const [inviteUrl, setInviteUrl] = useState('')
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState(false)
-  const session = getAgentSession()
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!session || session.role !== 'brand') { setMessage('브랜드 AI 지갑으로 먼저 로그인해 주세요.'); return }
-    if (!campaignId) { setMessage('제안을 연결할 캠페인이 없습니다.'); return }
     setPending(true); setMessage('')
     try {
-      const result = await createCreatorOfferV2(session, { campaignId, creatorName, youtubeChannel, fitScore: Number(fitScore), minimumViews: Number(minimumViews), deadlineAt: new Date(`${deadlineAt}T23:59:59+09:00`).toISOString() })
+      const { provider, wallet } = await connectPhantom()
+      if (wallet !== ownerWallet) throw new Error('관리자 브랜드 지갑(FWmG…EB5i)을 Phantom에서 선택해 주세요.')
+      const deadline = new Date(`${deadlineAt}T23:59:59+09:00`).toISOString()
+      const challenge = await requestGeminiOfferChallenge({ creatorName, youtubeChannel, minimumViews: Number(minimumViews), deadlineAt: deadline })
+      const signature = await signPhantomMessage(provider, challenge.message)
+      const result = await completeGeminiOffer(challenge.challengeId, signature)
       const url = new URL(window.location.href)
       url.search = `?invite=${result.inviteToken}`
       url.hash = ''
@@ -35,9 +39,7 @@ export function OfferComposer({ campaignId, onClose, onCreated, onManage }: { ca
         <button className="detail-close" onClick={onClose} aria-label="닫기">×</button>
         <span className="kicker">브랜드 AI 실행</span>
         <h2>새 크리에이터 제안</h2>
-        {!session || session.role !== 'brand' ? (
-          <div className="composer-login"><p>브랜드 AI 지갑 로그인이 필요합니다.</p><button className="primary-button" onClick={onManage}>AI 지갑 로그인</button></div>
-        ) : inviteUrl ? (
+        {inviteUrl ? (
           <div className="invite-link-result">
             <strong>제안 링크가 준비됐습니다.</strong>
             <p>{creatorName}님은 이 링크에서 수락과 영상 제출만 하면 됩니다.</p>
@@ -48,13 +50,12 @@ export function OfferComposer({ campaignId, onClose, onCreated, onManage }: { ca
           <form onSubmit={submit}>
             <label className="field"><span>크리에이터 이름</span><input value={creatorName} onChange={(event) => setCreatorName(event.target.value)} placeholder="예: 대구루" required /></label>
             <label className="field"><span>YouTube 채널명</span><input value={youtubeChannel} onChange={(event) => setYoutubeChannel(event.target.value)} placeholder="영상에 표시되는 채널명" required /></label>
-            <label className="field"><span>AI 적합도 (0~100)</span><input type="number" min="0" max="100" step="1" value={fitScore} onChange={(event) => setFitScore(event.target.value)} required /></label>
             <div className="composer-criteria">
               <label className="field"><span>최소 조회수</span><input type="number" min="1" max="10000000" step="1" value={minimumViews} onChange={(event) => setMinimumViews(event.target.value)} required /></label>
               <label className="field"><span>제출 마감일</span><input type="date" value={deadlineAt} onChange={(event) => setDeadlineAt(event.target.value)} required /></label>
             </div>
-            <div className="payout-preview"><span>시스템 제안 금액</span><strong>{Number(fitScore) >= 90 ? '0.05' : Number(fitScore) >= 80 ? '0.03' : Number(fitScore) >= 60 ? '0.02' : '0.01'} USDC</strong></div>
-            <button className="primary-button full-button" disabled={pending}>{pending ? '제안 생성 중…' : '제안 링크 만들기'}</button>
+            <div className="payout-preview"><span>지급 금액</span><strong>Gemini가 적합도에 따라 결정</strong></div>
+            <button className="primary-button full-button" disabled={pending}>{pending ? 'Gemini 판단 중…' : '관리자 서명 후 제안 만들기'}</button>
           </form>
         )}
         {message ? <p className="api-message" role="status">{message}</p> : null}

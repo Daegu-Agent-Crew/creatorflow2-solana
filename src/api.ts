@@ -184,6 +184,17 @@ export type CreatorPaymentV2 = {
   confirmedAt: string | null
 }
 
+export type GeminiAutomation = {
+  agentName: string
+  agentWallet: string
+  ownerWallet: string
+  campaignId: string
+  allowanceBaseUnits: string
+  allowanceUsdc: string
+  geminiConfigured: boolean
+  delegation: WalletDelegation | null
+}
+
 export type VideoSubmissionChallenge = {
   challengeId: string
   message: string
@@ -317,6 +328,28 @@ export function getCreatorFlow2Pipeline() {
 export function createCreatorOfferV2(session: AgentSession, input: { campaignId: string; creatorName: string; youtubeChannel: string; creatorWallet?: string; fitScore: number; minimumViews?: number; deadlineAt?: string; aiRationale?: string }) {
   return request<{ offer: CreatorOfferV2; inviteToken: string }>('/api/creatorflow2/offers', {
     method: 'POST', headers: authenticatedHeaders(session), body: JSON.stringify(input),
+  })
+}
+
+export function getGeminiAutomation() {
+  return request<{ automation: GeminiAutomation }>('/api/creatorflow2/automation')
+}
+
+export function confirmGeminiAutomationDelegation(transactionSignature: string) {
+  return request<{ delegation: WalletDelegation }>('/api/creatorflow2/automation/delegation', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ transactionSignature }),
+  })
+}
+
+export function requestGeminiOfferChallenge(input: { creatorName: string; youtubeChannel: string; creatorWallet?: string; minimumViews: number; deadlineAt: string }) {
+  return request<{ challengeId: string; message: string; expiresAt: string }>('/api/creatorflow2/automation/offers/challenge', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  })
+}
+
+export function completeGeminiOffer(challengeId: string, signature: string) {
+  return request<{ offer: CreatorOfferV2; inviteToken: string }>('/api/creatorflow2/automation/offers/complete', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ challengeId, signature }),
   })
 }
 

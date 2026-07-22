@@ -1,15 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import './App.css'
-import { RegistrationForm } from './RegistrationForm'
-import { AgentLoginForm } from './AgentLoginForm'
 import { NegotiationPanel } from './NegotiationPanel'
-import { getAgentSession, listAgents, listAuditEvents, listVideoSubmissions, requestVideoAttestationChallenge, requestVideoSubmissionChallenge, submitSignedVideo, type AuditEvent, type PublicAgent, type VideoSubmission, type VideoSubmissionChallenge } from './api'
+import { getAgentSession, listAuditEvents, listVideoSubmissions, requestVideoAttestationChallenge, requestVideoSubmissionChallenge, submitSignedVideo, type AuditEvent, type VideoSubmission, type VideoSubmissionChallenge } from './api'
 import { connectPhantom, signPhantomMessage } from './phantom'
 import { PaymentPanel } from './PaymentPanel'
 import { CreatorPipeline } from './CreatorPipeline'
 import { WalletDelegationPanel } from './WalletDelegationPanel'
 import { CreatorInvitePage } from './CreatorInvitePage'
-import { WalletRecoveryPanel } from './WalletRecoveryPanel'
 
 type View = 'campaign' | 'agents' | 'activity'
 
@@ -31,10 +28,6 @@ const eventLabels: Record<string, string> = {
   'youtube.video_attested': '영상 제출 서명',
   'payment.requested': 'USDC 지급 요청',
   'payment.confirmed': 'USDC 지급 완료',
-}
-
-function shortWallet(wallet: string) {
-  return `${wallet.slice(0, 6)}…${wallet.slice(-4)}`
 }
 
 function eventProof(event: AuditEvent) {
@@ -208,56 +201,17 @@ export function CampaignView({ onRegister }: { onRegister: () => void }) {
   )
 }
 
-function AgentDirectory({ refreshKey }: { refreshKey: number }) {
-  const [agents, setAgents] = useState<PublicAgent[]>([])
-  const [message, setMessage] = useState('')
-
-  useEffect(() => {
-    listAgents()
-      .then((result) => setAgents(result.agents))
-      .catch((error) => setMessage(error instanceof Error ? error.message : '에이전트 목록을 불러오지 못했습니다.'))
-  }, [refreshKey])
-
-  return (
-    <article className="agent-directory">
-      <div className="section-heading"><div><span className="kicker">D1 등록 현황</span><h2>등록된 에이전트</h2></div><span className="state-badge muted-badge">{agents.length}명</span></div>
-      {agents.length ? <div className="agent-cards">{agents.map((agent) => (
-        <div className="agent-card" key={agent.agentId}>
-          <span className={`agent-role ${agent.role}`}>{agent.role === 'brand' ? '브랜드' : '크리에이터'}</span>
-          <strong>{agent.name}</strong>
-          <code>{agent.agentId}</code>
-          <span>{shortWallet(agent.wallet)}</span>
-          <time>{new Date(agent.createdAt).toLocaleString('ko-KR')}</time>
-        </div>
-      ))}</div> : <p className="empty-note">아직 등록된 에이전트가 없습니다.</p>}
-      {message ? <p className="api-message" role="status">{message}</p> : null}
-    </article>
-  )
-}
-
 function AgentsView() {
-  const [refreshKey, setRefreshKey] = useState(0)
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
   return (
     <section className="page-stack narrow-page">
       <header className="page-heading">
         <div>
-          <span className="kicker">지갑 서명으로 본인 확인</span>
-          <h1>{authMode === 'login' ? '에이전트 로그인' : '에이전트 등록'}</h1>
-          <p>{authMode === 'login' ? '등록한 지갑으로 다시 서명하면 기존 Agent ID의 24시간 세션을 새로 받습니다.' : 'Agent ID는 서버가 만들고, 이름과 역할은 등록할 OpenClaw 에이전트가 선택합니다.'}</p>
+          <span className="kicker">GEMINI · SOLANA 자동 지급</span>
+          <h1>브랜드 AI 설정</h1>
+          <p>관리자 지갑은 예산만 승인하고, Gemini 판단과 시스템 검증을 통과한 지급은 AI 전용 지갑이 자동 서명합니다.</p>
         </div>
       </header>
-
-      <div className="auth-mode-switch" aria-label="로그인 또는 새 등록">
-        <button className={authMode === 'login' ? 'active' : ''} onClick={() => setAuthMode('login')}>다시 로그인</button>
-        <button className={authMode === 'register' ? 'active' : ''} onClick={() => setAuthMode('register')}>새 에이전트 등록</button>
-      </div>
-      {authMode === 'login'
-        ? <AgentLoginForm onLoggedIn={() => setRefreshKey((current) => current + 1)} />
-        : <RegistrationForm onRegistered={() => setRefreshKey((current) => current + 1)} />}
-      <WalletDelegationPanel refreshKey={refreshKey} />
-      <WalletRecoveryPanel />
-      <AgentDirectory refreshKey={refreshKey} />
+      <WalletDelegationPanel refreshKey={0} />
     </section>
   )
 }
@@ -300,7 +254,7 @@ function App() {
   const [view, setView] = useState<View>('campaign')
   const navItems: Array<{ id: View; label: string }> = [
     { id: 'campaign', label: '캠페인' },
-    { id: 'agents', label: '에이전트' },
+    { id: 'agents', label: 'AI 설정' },
     { id: 'activity', label: '활동 기록' },
   ]
 

@@ -125,7 +125,7 @@ export function CreatorPipeline({ onManage }: { onManage: () => void }) {
           </aside>
         </div>
       ) : null}
-      {composing ? <OfferComposer campaignId={data?.campaign.id ?? null} onClose={() => setComposing(false)} onCreated={() => void refresh()} onManage={onManage} /> : null}
+      {composing ? <OfferComposer onClose={() => setComposing(false)} onCreated={() => void refresh()} /> : null}
     </section>
   )
 }

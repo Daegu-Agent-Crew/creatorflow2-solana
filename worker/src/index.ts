@@ -4,13 +4,21 @@ import { buildVideoSubmissionMessage, canonicalYoutubeUrl, getYoutubeVideoId } f
 import { fetchDevnetTransaction, SOLANA_DEVNET_USDC_MINT, verifyDevnetUsdcDelegation, verifyDevnetUsdcPayment, verifyDevnetUsdcRevocation, VIDEO_PAYMENT_AMOUNT_BASE_UNITS, VIDEO_PAYMENT_AMOUNT_USDC } from './solana'
 import { isPayoutWithinLimits, recommendCreatorPayout } from './payout-policy'
 import { fetchYoutubeMetrics } from './youtube-metrics'
+import { decideCreatorPayment, recommendCreator } from './gemini'
+import { loadAiWallet, signAndSendDelegatedUsdc } from './automatic-payment'
 
 interface Env {
   DB: D1Database
   ALLOWED_ORIGIN?: string
   SOLANA_RPC_URL?: string
   YOUTUBE_API_KEY?: string
+  GEMINI_API_KEY?: string
+  AI_WALLET_SECRET_KEY?: string
 }
+
+const BRAND_OWNER_WALLET = 'FWmGGKtczrdtWQJNdimApAfzBxEKdoDFwCFQtP9DEB5i'
+const AUTOMATION_AGENT_ID = 'agt_gemini_brand_ai'
+const AUTOMATION_CAMPAIGN_ID = 'cmp_creatorflow2_main'
 
 type JsonRecord = Record<string, unknown>
 type AgentRow = { id: string; name: string; role: 'brand' | 'creator'; wallet: string }
@@ -23,7 +31,8 @@ type CreatorOfferV2Row = {
   fit_score: number; amount_base_units: string; amount_usdc: string; ai_rationale: string; status: 'proposed' | 'accepted' | 'submitted' | 'verified' | 'paid' | 'rejected' | 'expired';
   video_id: string | null; youtube_url: string | null; video_title: string | null; verified_channel_title: string | null; thumbnail_url: string | null;
   creator_signature: string | null; expires_at: string; accepted_at: string | null; submitted_at: string | null; verified_at: string | null; paid_at: string | null; created_at: string; updated_at: string;
-  minimum_views: number; submitted_view_count: number | null; latest_view_count: number | null; performance_source: string | null; performance_checked_at: string | null
+  minimum_views: number; submitted_view_count: number | null; latest_view_count: number | null; performance_source: string | null; performance_checked_at: string | null;
+  ai_decision: string | null; ai_reason: string | null; ai_decided_at: string | null
 }
 type CreatorPaymentV2Row = { id: string; offer_id: string; campaign_id: string; brand_agent_id: string; sender_wallet: string; authority_wallet: string; recipient_wallet: string; mint: string; amount_base_units: string; amount_usdc: string; memo: string; status: 'prepared' | 'confirmed'; transaction_signature: string | null; created_at: string; confirmed_at: string | null }
 type PipelineRow = {
@@ -399,7 +408,7 @@ async function createCreatorOfferV2(request: Request, env: Env) {
       .bind(offerId, campaign.id, agent.id, creatorName, youtubeChannel, creatorWallet, payout.fitScore, payout.amountBaseUnits, payout.amountUsdc, rationale, await sha256(inviteToken), minimumViews, expiresAt, createdAt, createdAt),
     audit(env, { agentId: agent.id, campaignId: campaign.id, eventType: 'creatorflow2.offer_proposed', payload: { offerId, creatorName, youtubeChannel, fitScore, amountUsdc: payout.amountUsdc, rationale }, createdAt }),
   ])
-  return json(request, env, { offer: creatorOfferV2Json({ id: offerId, campaign_id: campaign.id, campaign_title: campaign.title, brand_agent_id: agent.id, creator_name: creatorName, youtube_channel: youtubeChannel, creator_wallet: creatorWallet, fit_score: payout.fitScore, amount_base_units: payout.amountBaseUnits, amount_usdc: payout.amountUsdc, ai_rationale: rationale, status: 'proposed', video_id: null, youtube_url: null, video_title: null, verified_channel_title: null, thumbnail_url: null, creator_signature: null, minimum_views: minimumViews, submitted_view_count: null, latest_view_count: null, performance_source: null, performance_checked_at: null, expires_at: expiresAt, accepted_at: null, submitted_at: null, verified_at: null, paid_at: null, created_at: createdAt, updated_at: createdAt }), inviteToken }, 201)
+  return json(request, env, { offer: creatorOfferV2Json({ id: offerId, campaign_id: campaign.id, campaign_title: campaign.title, brand_agent_id: agent.id, creator_name: creatorName, youtube_channel: youtubeChannel, creator_wallet: creatorWallet, fit_score: payout.fitScore, amount_base_units: payout.amountBaseUnits, amount_usdc: payout.amountUsdc, ai_rationale: rationale, status: 'proposed', video_id: null, youtube_url: null, video_title: null, verified_channel_title: null, thumbnail_url: null, creator_signature: null, minimum_views: minimumViews, submitted_view_count: null, latest_view_count: null, performance_source: null, performance_checked_at: null, ai_decision: null, ai_reason: null, ai_decided_at: null, expires_at: expiresAt, accepted_at: null, submitted_at: null, verified_at: null, paid_at: null, created_at: createdAt, updated_at: createdAt }), inviteToken }, 201)
 }
 
 async function getCreatorInviteV2(request: Request, env: Env, token: string) {
@@ -447,7 +456,7 @@ async function createCreatorInviteChallengeV2(request: Request, env: Env, token:
   return json(request, env, { challengeId, action, message, expiresAt, video: verified && videoId ? { videoId, ...verified } : null }, 201)
 }
 
-async function completeCreatorInviteActionV2(request: Request, env: Env, token: string) {
+async function completeCreatorInviteActionV2(request: Request, env: Env, token: string, context?: ExecutionContext) {
   const offer = await findCreatorOfferV2ByToken(env, token)
   if (!offer) return error(request, env, 'INVITE_NOT_FOUND', '제안 링크가 올바르지 않습니다.', 404)
   const body = await readBody(request)
@@ -482,6 +491,7 @@ async function completeCreatorInviteActionV2(request: Request, env: Env, token: 
     env.DB.prepare('UPDATE creatorflow2_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(completedAt, challenge.id),
     audit(env, { campaignId: offer.campaign_id, eventType: 'creatorflow2.video_submitted', payload: { offerId: offer.id, videoId: challenge.video_id, channelTitle: challenge.verified_channel_title, creatorWallet: challenge.wallet, viewCount: challenge.view_count }, createdAt: completedAt }),
   ])
+  if (offer.brand_agent_id === AUTOMATION_AGENT_ID) context?.waitUntil(runGeminiAutomaticPayment(env, offer.id))
   return json(request, env, { offer: creatorOfferV2Json({ ...offer, status: 'submitted', video_id: challenge.video_id, youtube_url: challenge.youtube_url, video_title: challenge.video_title, verified_channel_title: challenge.verified_channel_title, thumbnail_url: challenge.thumbnail_url, creator_signature: signature, submitted_view_count: challenge.view_count, latest_view_count: challenge.view_count, performance_source: challenge.performance_source, performance_checked_at: completedAt, submitted_at: completedAt, updated_at: completedAt }) })
 }
 
@@ -729,6 +739,117 @@ async function findDelegationRecovery(request: Request, env: Env) {
   return json(request, env, { delegation: delegationJson(row) })
 }
 
+async function ensureGeminiAutomation(env: Env) {
+  if (!env.AI_WALLET_SECRET_KEY) return null
+  const wallet = loadAiWallet(env.AI_WALLET_SECRET_KEY).publicKey.toBase58()
+  const now = new Date().toISOString()
+  const challengeId = 'system_gemini_brand_ai'
+  await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO auth_challenges (id, wallet, role, message, expires_at, used_at, created_at)
+      VALUES (?, ?, 'brand', 'CreatorFlow2 managed Gemini signer', '2099-12-31T23:59:59.000Z', ?, ?)`).bind(challengeId, wallet, now, now),
+    env.DB.prepare(`INSERT OR IGNORE INTO agents (id, name, role, wallet, challenge_id, created_at)
+      VALUES (?, 'Gemini 브랜드 AI', 'brand', ?, ?, ?)`).bind(AUTOMATION_AGENT_ID, wallet, challengeId, now),
+    env.DB.prepare(`INSERT OR IGNORE INTO campaigns (id, title, brand_agent_id, status, created_at, updated_at)
+      VALUES (?, 'CreatorFlow2 YouTube 캠페인', ?, 'negotiating', ?, ?)`).bind(AUTOMATION_CAMPAIGN_ID, AUTOMATION_AGENT_ID, now, now),
+  ])
+  return { wallet, campaignId: AUTOMATION_CAMPAIGN_ID }
+}
+
+async function getGeminiAutomation(request: Request, env: Env) {
+  const automation = await ensureGeminiAutomation(env)
+  if (!automation) return error(request, env, 'AUTOMATION_NOT_CONFIGURED', 'AI 자동 지급 지갑이 아직 설정되지 않았습니다.', 503)
+  const delegation = await env.DB.prepare("SELECT * FROM brand_wallet_delegations WHERE brand_agent_id = ? AND campaign_id = ? ORDER BY created_at DESC LIMIT 1")
+    .bind(AUTOMATION_AGENT_ID, AUTOMATION_CAMPAIGN_ID).first<DelegationRow>()
+  return json(request, env, {
+    automation: {
+      agentName: 'Gemini 브랜드 AI',
+      agentWallet: automation.wallet,
+      ownerWallet: BRAND_OWNER_WALLET,
+      campaignId: automation.campaignId,
+      allowanceBaseUnits: '100000',
+      allowanceUsdc: '0.10',
+      geminiConfigured: Boolean(env.GEMINI_API_KEY),
+      delegation: delegation ? delegationJson(delegation) : null,
+    },
+  })
+}
+
+async function confirmGeminiAutomationDelegation(request: Request, env: Env) {
+  const automation = await ensureGeminiAutomation(env)
+  if (!automation) return error(request, env, 'AUTOMATION_NOT_CONFIGURED', 'AI 자동 지급 지갑이 아직 설정되지 않았습니다.', 503)
+  const body = await readBody(request)
+  const transactionSignature = typeof body?.transactionSignature === 'string' ? body.transactionSignature.trim() : ''
+  const existing = await env.DB.prepare("SELECT * FROM brand_wallet_delegations WHERE brand_agent_id = ? AND campaign_id = ? AND status = 'active'")
+    .bind(AUTOMATION_AGENT_ID, AUTOMATION_CAMPAIGN_ID).first<DelegationRow>()
+  if (existing) return json(request, env, { delegation: delegationJson(existing) })
+  const transaction = await fetchDevnetTransaction(transactionSignature, env.SOLANA_RPC_URL)
+  const verified = verifyDevnetUsdcDelegation(transaction, { ownerWallet: BRAND_OWNER_WALLET, delegateWallet: automation.wallet, mint: SOLANA_DEVNET_USDC_MINT, allowanceBaseUnits: '100000' })
+  if (!verified) return error(request, env, 'DELEGATION_VERIFICATION_FAILED', '관리자 지갑이 승인한 0.10 Devnet USDC 위임 거래를 확인할 수 없습니다.', 422)
+  const createdAt = new Date().toISOString()
+  const id = `dlg_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`
+  const row: DelegationRow = { id, brand_agent_id: AUTOMATION_AGENT_ID, campaign_id: AUTOMATION_CAMPAIGN_ID, owner_wallet: BRAND_OWNER_WALLET, delegate_wallet: automation.wallet, token_account: verified.tokenAccount, mint: SOLANA_DEVNET_USDC_MINT, allowance_base_units: '100000', approval_signature: transactionSignature, status: 'active', created_at: createdAt, revoked_at: null, revocation_signature: null }
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO brand_wallet_delegations (id, brand_agent_id, campaign_id, owner_wallet, delegate_wallet, token_account, mint, allowance_base_units, approval_signature, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`).bind(row.id, row.brand_agent_id, row.campaign_id, row.owner_wallet, row.delegate_wallet, row.token_account, row.mint, row.allowance_base_units, row.approval_signature, row.created_at),
+    audit(env, { agentId: AUTOMATION_AGENT_ID, campaignId: AUTOMATION_CAMPAIGN_ID, eventType: 'wallet.delegation_confirmed', payload: { delegationId: id, ownerWallet: BRAND_OWNER_WALLET, delegateWallet: automation.wallet, allowanceBaseUnits: '100000', transactionSignature }, createdAt }),
+  ])
+  return json(request, env, { delegation: delegationJson(row) }, 201)
+}
+
+type AdminOfferPayload = { creatorName: string; youtubeChannel: string; creatorWallet: string | null; minimumViews: number; deadlineAt: string }
+
+function parseAdminOfferPayload(body: JsonRecord | null): AdminOfferPayload | null {
+  const creatorName = typeof body?.creatorName === 'string' ? body.creatorName.trim() : ''
+  const youtubeChannel = typeof body?.youtubeChannel === 'string' ? body.youtubeChannel.trim() : ''
+  const creatorWallet = typeof body?.creatorWallet === 'string' && body.creatorWallet.trim() ? body.creatorWallet.trim() : null
+  const minimumViews = Number.isInteger(body?.minimumViews) ? Number(body?.minimumViews) : 1
+  const deadline = typeof body?.deadlineAt === 'string' ? new Date(body.deadlineAt) : new Date(Date.now() + 7 * 24 * 60 * 60_000)
+  if (!/^[^<>]{2,60}$/u.test(creatorName) || !/^[^<>]{2,120}$/u.test(youtubeChannel) || (creatorWallet && !decodePublicKey(creatorWallet)) || minimumViews < 1 || minimumViews > 10_000_000 || !Number.isFinite(deadline.getTime()) || deadline.getTime() < Date.now() + 60 * 60_000 || deadline.getTime() > Date.now() + 90 * 24 * 60 * 60_000) return null
+  return { creatorName, youtubeChannel, creatorWallet, minimumViews, deadlineAt: deadline.toISOString() }
+}
+
+async function createAdminOfferChallenge(request: Request, env: Env) {
+  if (!env.GEMINI_API_KEY) return error(request, env, 'GEMINI_NOT_CONFIGURED', 'Gemini 브랜드 AI가 아직 연결되지 않았습니다.', 503)
+  const automation = await ensureGeminiAutomation(env)
+  if (!automation) return error(request, env, 'AUTOMATION_NOT_CONFIGURED', 'AI 자동 지급 지갑이 아직 설정되지 않았습니다.', 503)
+  const payload = parseAdminOfferPayload(await readBody(request))
+  if (!payload) return error(request, env, 'INVALID_CREATOR', '크리에이터, 채널 또는 검증 기준이 올바르지 않습니다.', 400)
+  const challengeId = crypto.randomUUID()
+  const createdAt = new Date().toISOString()
+  const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
+  const message = ['CreatorFlow2 관리자 제안 승인', `관리자 지갑: ${BRAND_OWNER_WALLET}`, `크리에이터: ${payload.creatorName}`, `YouTube 채널: ${payload.youtubeChannel}`, `최소 조회수: ${payload.minimumViews}`, `제출 마감: ${payload.deadlineAt}`, `확인 코드: ${challengeId.replaceAll('-', '').slice(0, 8).toUpperCase()}`, '', '이 서명은 제안 생성만 승인하며 자금을 전송하지 않습니다.'].join('\n')
+  await env.DB.prepare('INSERT INTO creatorflow2_admin_challenges (id, wallet, message, payload, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(challengeId, BRAND_OWNER_WALLET, message, JSON.stringify(payload), expiresAt, createdAt).run()
+  return json(request, env, { challengeId, message, expiresAt }, 201)
+}
+
+async function completeAdminOffer(request: Request, env: Env) {
+  if (!env.GEMINI_API_KEY) return error(request, env, 'GEMINI_NOT_CONFIGURED', 'Gemini 브랜드 AI가 아직 연결되지 않았습니다.', 503)
+  await ensureGeminiAutomation(env)
+  const body = await readBody(request)
+  const challengeId = typeof body?.challengeId === 'string' ? body.challengeId : ''
+  const signature = typeof body?.signature === 'string' ? body.signature.trim() : ''
+  const challenge = await env.DB.prepare('SELECT * FROM creatorflow2_admin_challenges WHERE id = ?').bind(challengeId).first<{ id: string; wallet: string; message: string; payload: string; expires_at: string; used_at: string | null }>()
+  if (!challenge || !signature) return error(request, env, 'CHALLENGE_NOT_FOUND', '관리자 승인 요청을 찾을 수 없습니다.', 404)
+  if (challenge.used_at || challenge.expires_at <= new Date().toISOString()) return error(request, env, 'CHALLENGE_EXPIRED', '관리자 승인 요청이 만료됐거나 이미 사용됐습니다.', 409)
+  if (challenge.wallet !== BRAND_OWNER_WALLET || !verifyWalletSignature({ message: challenge.message, signature, wallet: BRAND_OWNER_WALLET })) return error(request, env, 'INVALID_SIGNATURE', '관리자 Phantom 서명을 확인할 수 없습니다.', 401)
+  const payload = JSON.parse(challenge.payload) as AdminOfferPayload
+  const recommendation = await recommendCreator(env.GEMINI_API_KEY, { creatorName: payload.creatorName, youtubeChannel: payload.youtubeChannel, campaignTitle: 'CreatorFlow2 YouTube 캠페인' })
+  if (!recommendation) return error(request, env, 'GEMINI_DECISION_FAILED', 'Gemini가 크리에이터 제안을 결정하지 못했습니다.', 502)
+  const payout = recommendCreatorPayout(recommendation.fitScore)!
+  const offerId = `cfo_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`
+  const inviteToken = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll('-', '')
+  const createdAt = new Date().toISOString()
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO creatorflow2_offers (id, campaign_id, brand_agent_id, creator_name, youtube_channel, creator_wallet, fit_score, amount_base_units, amount_usdc, ai_rationale, access_token_hash, status, minimum_views, expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)`).bind(offerId, AUTOMATION_CAMPAIGN_ID, AUTOMATION_AGENT_ID, payload.creatorName, payload.youtubeChannel, payload.creatorWallet, payout.fitScore, payout.amountBaseUnits, payout.amountUsdc, recommendation.reason, await sha256(inviteToken), payload.minimumViews, payload.deadlineAt, createdAt, createdAt),
+    env.DB.prepare('UPDATE creatorflow2_admin_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(createdAt, challenge.id),
+    audit(env, { agentId: AUTOMATION_AGENT_ID, campaignId: AUTOMATION_CAMPAIGN_ID, eventType: 'creatorflow2.offer_proposed', payload: { offerId, creatorName: payload.creatorName, youtubeChannel: payload.youtubeChannel, fitScore: payout.fitScore, amountUsdc: payout.amountUsdc, minimumViews: payload.minimumViews, deadlineAt: payload.deadlineAt, rationale: recommendation.reason, approvedBy: BRAND_OWNER_WALLET }, createdAt }),
+  ])
+  const row: CreatorOfferV2Row = { id: offerId, campaign_id: AUTOMATION_CAMPAIGN_ID, campaign_title: 'CreatorFlow2 YouTube 캠페인', brand_agent_id: AUTOMATION_AGENT_ID, creator_name: payload.creatorName, youtube_channel: payload.youtubeChannel, creator_wallet: payload.creatorWallet, fit_score: payout.fitScore, amount_base_units: payout.amountBaseUnits, amount_usdc: payout.amountUsdc, ai_rationale: recommendation.reason, status: 'proposed', video_id: null, youtube_url: null, video_title: null, verified_channel_title: null, thumbnail_url: null, creator_signature: null, minimum_views: payload.minimumViews, submitted_view_count: null, latest_view_count: null, performance_source: null, performance_checked_at: null, ai_decision: null, ai_reason: null, ai_decided_at: null, expires_at: payload.deadlineAt, accepted_at: null, submitted_at: null, verified_at: null, paid_at: null, created_at: createdAt, updated_at: createdAt }
+  return json(request, env, { offer: creatorOfferV2Json(row), inviteToken }, 201)
+}
+
 async function listCreatorFlow2Pipeline(request: Request, env: Env) {
   const v2Rows = await env.DB.prepare(`SELECT o.*, c.title AS campaign_title, p.transaction_signature
     FROM creatorflow2_offers o JOIN campaigns c ON c.id = o.campaign_id
@@ -801,6 +922,84 @@ function creatorPaymentV2Json(row: CreatorPaymentV2Row) {
     senderWallet: row.sender_wallet, authorityWallet: row.authority_wallet, recipientWallet: row.recipient_wallet,
     mint: row.mint, amountBaseUnits: row.amount_base_units, amountUsdc: row.amount_usdc, memo: row.memo,
     status: row.status, transactionSignature: row.transaction_signature, createdAt: row.created_at, confirmedAt: row.confirmed_at,
+  }
+}
+
+async function runGeminiAutomaticPayment(env: Env, offerId: string) {
+  const automation = await ensureGeminiAutomation(env)
+  if (!automation || !env.GEMINI_API_KEY || !env.AI_WALLET_SECRET_KEY) return
+  const offer = await env.DB.prepare(`SELECT o.*, c.title AS campaign_title FROM creatorflow2_offers o JOIN campaigns c ON c.id = o.campaign_id WHERE o.id = ?`)
+    .bind(offerId).first<CreatorOfferV2Row>()
+  if (!offer || offer.brand_agent_id !== AUTOMATION_AGENT_ID || offer.campaign_id !== AUTOMATION_CAMPAIGN_ID || offer.status !== 'submitted' || !offer.video_id || !offer.youtube_url || !offer.video_title || !offer.creator_wallet || !offer.creator_signature) return
+  const [publicVideo, metrics] = await Promise.all([verifyPublicYoutubeVideo(offer.video_id), fetchYoutubeMetrics(offer.video_id, env.YOUTUBE_API_KEY)])
+  if (!publicVideo || !metrics || publicVideo.channelTitle.trim().toLocaleLowerCase() !== offer.youtube_channel.trim().toLocaleLowerCase() || metrics.viewCount < offer.minimum_views) return
+
+  const decision = await decideCreatorPayment(env.GEMINI_API_KEY, {
+    creatorName: offer.creator_name,
+    youtubeChannel: offer.youtube_channel,
+    videoTitle: offer.video_title,
+    youtubeUrl: offer.youtube_url,
+    viewCount: metrics.viewCount,
+    minimumViews: offer.minimum_views,
+    amountUsdc: offer.amount_usdc,
+    campaignCapUsdc: '0.30',
+    dailyCapUsdc: '0.10',
+  })
+  const decidedAt = new Date().toISOString()
+  if (!decision) {
+    await audit(env, { agentId: AUTOMATION_AGENT_ID, campaignId: offer.campaign_id, eventType: 'creatorflow2.ai_decision_failed', payload: { offerId }, createdAt: decidedAt }).run()
+    return
+  }
+  await env.DB.batch([
+    env.DB.prepare('UPDATE creatorflow2_offers SET ai_decision = ?, ai_reason = ?, ai_decided_at = ?, latest_view_count = ?, performance_source = ?, performance_checked_at = ?, updated_at = ? WHERE id = ?')
+      .bind(decision.decision, decision.reason, decidedAt, metrics.viewCount, metrics.source, decidedAt, decidedAt, offer.id),
+    audit(env, { agentId: AUTOMATION_AGENT_ID, campaignId: offer.campaign_id, eventType: 'creatorflow2.ai_payment_decided', payload: { offerId, decision: decision.decision, amountUsdc: decision.amountUsdc, reason: decision.reason, viewCount: metrics.viewCount }, createdAt: decidedAt }),
+  ])
+  if (decision.decision !== 'approve' || decision.amountUsdc !== offer.amount_usdc) return
+
+  const delegation = await env.DB.prepare("SELECT * FROM brand_wallet_delegations WHERE brand_agent_id = ? AND campaign_id = ? AND status = 'active'")
+    .bind(AUTOMATION_AGENT_ID, AUTOMATION_CAMPAIGN_ID).first<DelegationRow>()
+  if (!delegation || delegation.owner_wallet !== BRAND_OWNER_WALLET || BigInt(delegation.allowance_base_units) < BigInt(offer.amount_base_units)) return
+  const today = `${decidedAt.slice(0, 10)}T00:00:00.000Z`
+  const [campaignPayments, dailyPayments] = await Promise.all([
+    env.DB.prepare("SELECT amount_base_units FROM creatorflow2_payments WHERE campaign_id = ? AND status IN ('prepared', 'confirmed')").bind(offer.campaign_id).all<{ amount_base_units: string }>(),
+    env.DB.prepare("SELECT amount_base_units FROM creatorflow2_payments WHERE authority_wallet = ? AND created_at >= ? AND status IN ('prepared', 'confirmed')").bind(automation.wallet, today).all<{ amount_base_units: string }>(),
+  ])
+  const sum = (values: Array<{ amount_base_units: string }>) => values.reduce((total, item) => total + BigInt(item.amount_base_units), 0n).toString()
+  if (!isPayoutWithinLimits({ amountBaseUnits: offer.amount_base_units, campaignSpentBaseUnits: sum(campaignPayments.results), dailySpentBaseUnits: sum(dailyPayments.results) })) return
+
+  const existing = await env.DB.prepare('SELECT id FROM creatorflow2_payments WHERE offer_id = ?').bind(offer.id).first()
+  if (existing) return
+  const paymentId = `cfp_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`
+  const memo = `CreatorFlow2:${paymentId}`
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO creatorflow2_payments (id, offer_id, campaign_id, brand_agent_id, sender_wallet, authority_wallet, recipient_wallet, mint, amount_base_units, amount_usdc, memo, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?)`).bind(paymentId, offer.id, offer.campaign_id, AUTOMATION_AGENT_ID, BRAND_OWNER_WALLET, automation.wallet, offer.creator_wallet, SOLANA_DEVNET_USDC_MINT, offer.amount_base_units, offer.amount_usdc, memo, decidedAt),
+      env.DB.prepare("UPDATE creatorflow2_offers SET status = 'verified', verified_at = ?, updated_at = ? WHERE id = ? AND status = 'submitted'").bind(decidedAt, decidedAt, offer.id),
+      audit(env, { agentId: AUTOMATION_AGENT_ID, campaignId: offer.campaign_id, eventType: 'creatorflow2.payment_prepared', payload: { paymentId, offerId: offer.id, amountUsdc: offer.amount_usdc, automatic: true }, createdAt: decidedAt }),
+    ])
+  } catch (cause) {
+    if (cause instanceof Error && cause.message.includes('UNIQUE constraint failed')) return
+    throw cause
+  }
+
+  try {
+    const signature = await signAndSendDelegatedUsdc({ rpcUrl: env.SOLANA_RPC_URL, secret: env.AI_WALLET_SECRET_KEY, sourceTokenAccount: delegation.token_account, recipientWallet: offer.creator_wallet, mint: SOLANA_DEVNET_USDC_MINT, amountBaseUnits: offer.amount_base_units, memo })
+    let transaction: unknown = null
+    for (let attempt = 0; attempt < 8 && !transaction; attempt += 1) {
+      transaction = await fetchDevnetTransaction(signature, env.SOLANA_RPC_URL)
+      if (!transaction) await new Promise((resolve) => setTimeout(resolve, 600))
+    }
+    if (!verifyDevnetUsdcPayment(transaction, { senderWallet: BRAND_OWNER_WALLET, authorityWallet: automation.wallet, recipientWallet: offer.creator_wallet, mint: SOLANA_DEVNET_USDC_MINT, amountBaseUnits: offer.amount_base_units, memo })) throw new Error('AUTOMATIC_PAYMENT_VERIFICATION_FAILED')
+    const confirmedAt = new Date().toISOString()
+    await env.DB.batch([
+      env.DB.prepare("UPDATE creatorflow2_payments SET status = 'confirmed', transaction_signature = ?, confirmed_at = ? WHERE id = ? AND status = 'prepared'").bind(signature, confirmedAt, paymentId),
+      env.DB.prepare("UPDATE creatorflow2_offers SET status = 'paid', paid_at = ?, updated_at = ? WHERE id = ? AND status = 'verified'").bind(confirmedAt, confirmedAt, offer.id),
+      audit(env, { agentId: AUTOMATION_AGENT_ID, campaignId: offer.campaign_id, eventType: 'creatorflow2.payment_confirmed', payload: { paymentId, offerId: offer.id, amountUsdc: offer.amount_usdc, transactionSignature: signature, automatic: true }, createdAt: confirmedAt }),
+    ])
+  } catch (cause) {
+    await audit(env, { agentId: AUTOMATION_AGENT_ID, campaignId: offer.campaign_id, eventType: 'creatorflow2.automatic_payment_failed', payload: { paymentId, offerId: offer.id, reason: cause instanceof Error ? cause.message.slice(0, 160) : 'unknown' }, createdAt: new Date().toISOString() }).run()
   }
 }
 
@@ -1008,7 +1207,7 @@ async function confirmPayment(request: Request, env: Env, paymentId: string) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, context: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(request, env) })
     const url = new URL(request.url)
     if (request.method === 'GET' && url.pathname === '/api/health') return json(request, env, { ok: true, service: 'creatorflow2-api' })
@@ -1028,6 +1227,10 @@ export default {
     if (request.method === 'POST' && url.pathname === '/api/delegations/confirm') return confirmDelegation(request, env)
     if (request.method === 'POST' && url.pathname === '/api/delegations/recovery') return findDelegationRecovery(request, env)
     if (request.method === 'POST' && url.pathname === '/api/delegations/revoke/confirm') return confirmDelegationRevocation(request, env)
+    if (request.method === 'GET' && url.pathname === '/api/creatorflow2/automation') return getGeminiAutomation(request, env)
+    if (request.method === 'POST' && url.pathname === '/api/creatorflow2/automation/delegation') return confirmGeminiAutomationDelegation(request, env)
+    if (request.method === 'POST' && url.pathname === '/api/creatorflow2/automation/offers/challenge') return createAdminOfferChallenge(request, env)
+    if (request.method === 'POST' && url.pathname === '/api/creatorflow2/automation/offers/complete') return completeAdminOffer(request, env)
     if (request.method === 'GET' && url.pathname === '/api/creatorflow2/pipeline') return listCreatorFlow2Pipeline(request, env)
     if (request.method === 'POST' && url.pathname === '/api/creatorflow2/offers') return createCreatorOfferV2(request, env)
     const creatorInviteMatch = url.pathname.match(/^\/api\/creatorflow2\/invites\/([a-f0-9]{64})$/)
@@ -1035,7 +1238,7 @@ export default {
     const creatorInviteChallengeMatch = url.pathname.match(/^\/api\/creatorflow2\/invites\/([a-f0-9]{64})\/challenge$/)
     if (request.method === 'POST' && creatorInviteChallengeMatch) return createCreatorInviteChallengeV2(request, env, creatorInviteChallengeMatch[1])
     const creatorInviteCompleteMatch = url.pathname.match(/^\/api\/creatorflow2\/invites\/([a-f0-9]{64})\/complete$/)
-    if (request.method === 'POST' && creatorInviteCompleteMatch) return completeCreatorInviteActionV2(request, env, creatorInviteCompleteMatch[1])
+    if (request.method === 'POST' && creatorInviteCompleteMatch) return completeCreatorInviteActionV2(request, env, creatorInviteCompleteMatch[1], context)
     const creatorOfferPaymentMatch = url.pathname.match(/^\/api\/creatorflow2\/offers\/([^/]+)\/payment$/)
     if (request.method === 'POST' && creatorOfferPaymentMatch) return prepareCreatorPaymentV2(request, env, creatorOfferPaymentMatch[1])
     const creatorPaymentConfirmMatch = url.pathname.match(/^\/api\/creatorflow2\/payments\/([^/]+)\/confirm$/)
@@ -1056,5 +1259,10 @@ export default {
     const auditMatch = url.pathname.match(/^\/api\/campaigns\/([^/]+)\/audit$/)
     if (request.method === 'GET' && auditMatch) return getAudit(request, env, auditMatch[1])
     return json(request, env, { error: '요청한 API를 찾을 수 없습니다.' }, 404)
+  },
+  async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext) {
+    const offers = await env.DB.prepare("SELECT id FROM creatorflow2_offers WHERE brand_agent_id = ? AND status = 'submitted' ORDER BY submitted_at LIMIT 10")
+      .bind(AUTOMATION_AGENT_ID).all<{ id: string }>()
+    context.waitUntil(Promise.all(offers.results.map((offer) => runGeminiAutomaticPayment(env, offer.id))).then(() => undefined))
   },
 }

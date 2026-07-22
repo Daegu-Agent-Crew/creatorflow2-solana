@@ -6,6 +6,13 @@ CreatorFlow는 Solana AI Agentic Hackathon을 위한 YouTube 크리에이터 캠
 
 CreatorFlow2의 5단계 흐름을 운영 배포했습니다.
 
+브랜드 AI는 OpenClaw 대신 Gemini API를 Worker에서 직접 호출합니다. 관리자 Phantom 지갑은 캠페인당 0.10 Devnet USDC 사용 한도만 승인하고, Gemini가 지급을 승인한 뒤 시스템 검증을 통과하면 별도 AI 지갑이 자동 서명합니다. Gemini 키와 AI 지갑 개인키는 Cloudflare Worker secret으로만 보관합니다.
+
+```bash
+npx wrangler secret put GEMINI_API_KEY --config worker/wrangler.jsonc
+node scripts/provision-ai-wallet.mjs
+```
+
 - 제안 → 수락 → 영상 제출 → 검증 → 지급 파이프라인
 - 사람 크리에이터용 공개 초대 링크: Agent 등록 없이 Phantom 수락과 YouTube 제출
 - 적합도별 0.01 / 0.02 / 0.03 / 0.05 Devnet USDC 제안
