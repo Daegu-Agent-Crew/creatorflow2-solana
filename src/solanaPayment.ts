@@ -27,7 +27,7 @@ async function sendAndConfirm(provider: PhantomProvider, transaction: any, feePa
 }
 
 export async function approveDevnetUsdcDelegate(provider: PhantomProvider, input: { ownerWallet: string; delegateWallet: string; mint: string; allowanceBaseUnits: string }) {
-  const [{ Connection, PublicKey, Transaction, TransactionInstruction }, { Buffer }] = await Promise.all([import('@solana/web3.js'), import('buffer')])
+  const [{ Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction }, { Buffer }] = await Promise.all([import('@solana/web3.js'), import('buffer')])
   const connection = new Connection(devnetRpcUrl, 'confirmed')
   const owner = new PublicKey(input.ownerWallet)
   const delegate = new PublicKey(input.delegateWallet)
@@ -43,7 +43,9 @@ export async function approveDevnetUsdcDelegate(provider: PhantomProvider, input
   data.writeUInt8(13, 0)
   writeU64(data, 1, BigInt(input.allowanceBaseUnits))
   data.writeUInt8(6, 9)
-  const transaction = new Transaction().add(new TransactionInstruction({
+  const transaction = new Transaction()
+  if (await connection.getBalance(delegate, 'confirmed') < 5_000_000) transaction.add(SystemProgram.transfer({ fromPubkey: owner, toPubkey: delegate, lamports: 10_000_000 }))
+  transaction.add(new TransactionInstruction({
     programId: tokenProgram,
     keys: [
       { pubkey: source, isSigner: false, isWritable: true },

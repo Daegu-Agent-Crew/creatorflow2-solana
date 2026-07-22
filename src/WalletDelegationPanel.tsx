@@ -51,13 +51,13 @@ export function WalletDelegationPanel({ refreshKey }: { refreshKey: number }) {
       <div className="section-heading"><div><span className="kicker">관리자 지갑 → Gemini AI 지갑</span><h2>자동 지급 예산</h2></div><span className={`state-badge ${active ? '' : 'muted-badge'}`}>{active ? '자동 지급 켜짐' : '연결 전'}</span></div>
       <div className="delegation-content">
         <div>
-          <strong>{active ? '0.10 USDC 범위에서 자동 지급' : '캠페인 예산 0.10 USDC 승인 필요'}</strong>
+          <strong>{active ? '0.10 USDC 범위에서 자동 지급' : '0.10 USDC 예산과 수수료용 0.01 SOL 승인'}</strong>
           <p>Gemini가 지급을 결정하고 시스템 검증을 통과하면 AI 전용 지갑이 자동 서명합니다. 자금 소유권은 관리자 지갑에 남습니다.</p>
           {automation ? <small>AI 지급 지갑: {shortWallet(automation.agentWallet)} · Gemini {automation.geminiConfigured ? '연결됨' : '연결 필요'}</small> : null}
         </div>
         {active
           ? <button className="secondary-button" onClick={revoke} disabled={pending}>{pending ? '확인 중…' : '자동 지급 끄기'}</button>
-          : <button className="primary-button" onClick={approve} disabled={pending || !automation}>{pending ? 'Phantom 확인 중…' : '0.10 USDC 자동 지급 승인'}</button>}
+          : <button className="primary-button" onClick={approve} disabled={pending || !automation}>{pending ? 'Phantom 확인 중…' : '자동 지급 예산 승인'}</button>}
       </div>
       {message ? <p className="api-message" role="status">{message}</p> : null}
     </article>
